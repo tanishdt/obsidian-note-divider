@@ -24,3 +24,13 @@
 .note-separator-column > :last-child { margin-block-end: 0; }
 .note-separator-column pre { max-inline-size: 100%; overflow-x: auto; }
 .note-separator-error { color: var(--text-error, #b22); }
+
+.note-divider-content > :first-child { margin-block-start: 0; }
+.note-divider-content > :last-child { margin-block-end: 0; }
+.note-divider-controls { margin-block-start: .45rem; }
+.note-divider-button { min-block-size: 28px; }
+.note-divider-editor { display: grid; gap: .45rem; margin-block: .45rem; }
+.note-divider-field { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; font-family: inherit; }
+.note-divider-edit-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.note-divider-status:empty { display: none; }
+.note-divider-status { color: var(--text-error, #b22); }

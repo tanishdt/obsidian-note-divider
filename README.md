@@ -25,7 +25,11 @@ Use **Note Divider: Insert two columns** from the command palette for a starter 
 - Use a single `<!-- split -->` line, with content on both sides.
 - Use **tildes** for the outer block and **backticks** for nested code blocks, including SketchGraph. Nested plugin content requires its own plugin to be enabled.
 - Narrow cards scroll horizontally so both columns stay intact. Enlarge the card for more room.
-- The two columns are a rendered view. Edit the underlying Markdown as usual.
+## Edit without showing the divider or graph source
+
+In Reading view or on a rendered Canvas text card, choose **Edit text** below the column you want to change. The columns stay in place. Each text section gets its own Markdown field; SketchGraph charts and other fenced blocks remain visible and are never included in those fields. Use **Save** to apply the text or **Cancel** to discard it. Use SketchGraph’s own editor for labels inside charts.
+
+You can still open Obsidian's source editor when you intentionally want to edit the whole block. If the original block changed while you were editing or the correct block cannot be identified, Note Divider refuses to overwrite it.
 
 ## Install through BRAT
 
