@@ -2,7 +2,8 @@
 
 const { Plugin, MarkdownRenderChild, MarkdownRenderer } = require('obsidian');
 
-const language = 'note-separator';
+const language = 'note-divider';
+const legacyLanguage = 'note-separator';
 const marker = '<!-- split -->';
 
 /** A split marker is only structural when it is outside fenced code. */
@@ -46,13 +47,13 @@ function add(parent, tag, className) {
   return child;
 }
 
-class NoteSeparator extends Plugin {
+class NoteDivider extends Plugin {
   onload() {
-    this.registerMarkdownCodeBlockProcessor(language, async (source, host, ctx) => {
+    const renderColumns = async (source, host, ctx) => {
       let parts;
       try { parts = splitColumns(source); }
       catch (error) {
-        add(host, 'p', 'note-separator-error').textContent = 'Note Separator: ' + error.message;
+        add(host, 'p', 'note-separator-error').textContent = 'Note Divider: ' + error.message;
         return;
       }
       const frame = add(host, 'div', 'note-separator');
@@ -68,10 +69,12 @@ class NoteSeparator extends Plugin {
         await Promise.all(columns.map((el, index) =>
           MarkdownRenderer.render(this.app, parts[index], el, ctx.sourcePath || '', component)));
       } catch (error) {
-        console.error('Note Separator could not render its Markdown', error);
-        add(frame, 'p', 'note-separator-error').textContent = 'Note Separator could not render this block.';
+        console.error('Note Divider could not render its Markdown', error);
+        add(frame, 'p', 'note-separator-error').textContent = 'Note Divider could not render this block.';
       }
-    });
+    };
+    this.registerMarkdownCodeBlockProcessor(language, renderColumns);
+    this.registerMarkdownCodeBlockProcessor(legacyLanguage, renderColumns);
 
     this.addCommand({
       id: 'insert-two-columns',
@@ -89,6 +92,6 @@ class NoteSeparator extends Plugin {
   }
 }
 
-module.exports = NoteSeparator;
+module.exports = NoteDivider;
 module.exports.splitColumns = splitColumns;
 module.exports.wrapColumns = wrapColumns;

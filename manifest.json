@@ -1,7 +1,7 @@
 {
   "id": "note-separator",
-  "name": "Note Separator",
-  "version": "1.0.0",
+  "name": "Note Divider",
+  "version": "1.0.1",
   "minAppVersion": "1.6.0",
   "description": "Put two Markdown sections side by side with a vertical divider in notes and Canvas text cards.",
   "author": "Tanish Vijay",
