@@ -10,9 +10,11 @@ class Plugin {
   addCommand(command) { this.command = command; }
 }
 class MarkdownRenderChild { constructor(el) { this.containerEl = el; } addChild() {} removeChild() {} }
+let activeModal;
+class Modal { constructor(app) { this.app = app; } open() { activeModal = this; } }
 const MarkdownRenderer = { render: async (...args) => calls.push(args) };
 Module._load = (name, ...args) => name === 'obsidian'
-  ? { Plugin, MarkdownRenderChild, MarkdownRenderer } : original(name, ...args);
+  ? { Plugin, MarkdownRenderChild, MarkdownRenderer, Modal } : original(name, ...args);
 const NoteDivider = require('../main.js');
 Module._load = original;
 const { splitColumns, wrapColumns } = NoteDivider;
@@ -26,7 +28,7 @@ test('only recognizes the delimiter outside literal code', () => {
   const left = '```txt\n' + split + '\n```\n    ' + split;
   assert.deepEqual(splitColumns(left + '\n' + split + '\nright'), [left, 'right']);
   assert.throws(() => splitColumns('```txt\n' + split), /between/);
-  assert.throws(() => splitColumns('left\n' + split + '\n' + split + '\nright'), /just one/);
+  assert.throws(() => splitColumns('left\n' + split + '\n' + split + '\nright'), /both sides/);
   assert.throws(() => splitColumns('left\n' + split + '\n  '), /both sides/);
 });
 test('generated outer fence is longer than a nested tilde fence', () => {
@@ -59,15 +61,26 @@ test('registered processor renders both columns through Obsidian with Canvas con
   await process('no marker', invalid, {addChild(){}});
   assert.match(invalid.children[0].textContent,/split/);
 });
-test('the insert command preserves selected Markdown in the left column', () => {
+test('the insert command offers a count and preserves selected Markdown in odd layouts', () => {
   const plugin=new NoteDivider(); plugin.onload();
   let text;
   plugin.command.editorCallback({
+    getValue:()=> '## Selected',
     getSelection:()=> '## Selected', getCursor:()=>({line:0,ch:0}), getLine:()=> '## Selected',
-    replaceSelection:(s)=>{text=s;}
+    replaceRange:(s)=>{text=s;}
   });
+  assert.equal(text, undefined);
+  assert(activeModal instanceof NoteDivider.DividerCountModal);
+  activeModal.apply(3);
   assert.match(text,/^~~~note-divider\n## Selected/);
-  assert(text.includes(split));
+  const sections = splitColumns(text.trimEnd().split('\n').slice(1,-1).join('\n'));
+  assert.deepEqual(sections.map(s=>s.trim()), ['## Selected','Column 2','Column 3']);
+  for (const count of [2,3,4,5,6]) {
+    const parts=Array.from({length:count},(_,i)=>'Section '+i);
+    const model=NoteDivider.readMultiColumns(NoteDivider.wrapColumnList(parts).split('\n').slice(1,-1).join('\n'));
+    assert.deepEqual(model.parts.map(s=>s.trim()),parts);
+    assert.equal(model.widths.reduce((a,b)=>a+b,0),100);
+  }
 });
 
 test('edits prose only and retains the previous divider tag, marker, and graph bytes', () => {
@@ -143,7 +156,7 @@ test('Edit text keeps the two rendered columns intact and saves prose only', asy
   const [content,controls]=left.children;
   assert.equal(right.children.length,2);
   await controls.children[0].fire('click');
-  let [input,actions]=controls.children[1].children;
+  let [input,actions]=controls.children[3].children;
   assert.equal(input.value,'Left prose');
   assert.equal(input.focused,true);
   assert.equal(left.children[0],content);
@@ -151,11 +164,90 @@ test('Edit text keeps the two rendered columns intact and saves prose only', asy
   await actions.children[1].fire('click');
   assert.equal(writes,0);
   await controls.children[0].fire('click');
-  [input,actions]=controls.children[1].children;
+  [input,actions]=controls.children[3].children;
   input.value='New left prose';
   await actions.children[0].fire('click');
   assert.equal(writes,1);
   assert.equal(raw,'~~~note-divider\n'+source.replace('Left prose','New left prose')+'\n~~~');
   assert.equal(left.children[0],content);
   assert.equal(controls.children[0].hidden,false);
+});
+
+test('width updates retain linked references, CRLF, graph bytes and unrelated content', () => {
+  const graph = ['```sketchgraph', '{"id":"g"}', '```'].join('\n');
+  const source = '\n# Left\n' + graph + '\n' + split + '\n\nRight';
+  const raw = ('Other\n~~~note-divider\n' + source + '\n~~~\nRemain').replaceAll('\n','\r\n');
+  const wide = NoteDivider.replaceWidth(raw, source, 35);
+  assert.equal(wide.next, raw.replace(split,split+'\r\n<!-- note-divider-width: 35 -->'));
+  assert.match(wide.source,/note-divider-width: 35/);
+  const linked = NoteDivider.replaceColumnFile(wide.next, wide.source, 1, 'Study/Right 日本.md');
+  const parts = splitColumns(linked.source);
+  assert.deepEqual(NoteDivider.linkedColumn(parts[1]), {path:'Study/Right 日本.md', markdown:'\nRight'});
+  assert.ok(parts[0].includes(graph));
+  assert.equal(NoteDivider.replaceWidth(linked.next, source, 40).count,0);
+  assert.match(NoteDivider.replaceWidth(linked.next, linked.source, 50).source,/note-divider-file:/);
+  assert.equal(NoteDivider.linkedColumn('<!-- note-divider-file: ../private.md -->').path,null);
+  assert.equal(NoteDivider.linkedColumn('<!-- note-divider-file: %2Fprivate.md -->').path,null);
+});
+
+test('opens a separately created Markdown file with normal source editor and preserves existing files', async () => {
+  const note = { path:'Study/Review.canvas', extension:'canvas', basename:'Review' };
+  const one = { path:'Study/Review - Column 1.md', extension:'md' };
+  const files = new Map([[note.path,note],[one.path,one]]);
+  const calls=[];
+  const leaf={openFile: async (...args)=>calls.push(args)};
+  const app = { vault:{getAbstractFileByPath:(p)=>files.get(p), async create(path, markdown){
+    assert(!files.has(path)); const file={path,extension:'md',markdown}; files.set(path,file);return file;
+  }}, workspace:{getLeaf(kind){assert.equal(kind,'tab');return leaf;},setActiveLeaf(target,opts){calls.push([target,opts]);}} };
+  const file=await NoteDivider.createColumnFile(app,note.path,0,'First\n```sketchgraph\n{}\n```');
+  assert.equal(file.path,'Study/Review - Column 1 2.md');
+  assert.ok(file.markdown.includes('```sketchgraph'));
+  await NoteDivider.openColumnFile(app,file);
+  assert.deepEqual(calls[0],[file,{active:true,state:{mode:'source'}}]);
+  assert.deepEqual(calls[1],[leaf,{focus:true}]);
+  assert.deepEqual(files.get(one.path),one);
+});
+
+test('Open as note keeps original inline source, presents linked Canvas preview with its real note path', async () => {
+  const file={path:'Study/Lesson.canvas',extension:'canvas',basename:'Lesson'};
+  const source='Left prose\n'+split+'\nRight prose';
+  const files=new Map([[file.path,file]]);
+  const el=()=>({ownerDocument:{createElement:el},children:[],dataset:{},handlers:new Map(),isConnected:true,
+    appendChild(n){this.children.push(n);n.parent=this;n.parentElement=this;},replaceChildren(){this.children=[];},
+    setAttribute(){},closest:()=>card,addEventListener(t,fn){this.handlers.set(t,fn);},async fire(t){await this.handlers.get(t)?.({});}
+  });
+  const card=el(),host=el(), opened=[];
+  const node={nodeEl:card,text:'~~~note-divider\n'+source+'\n~~~',setText(next){this.text=next;}};
+  const workspace={getLeaf:()=>({async openFile(file){opened.push(file);}}),setActiveLeaf(){},
+    getLeavesOfType:()=>[{view:{file,canvas:{nodes:new Map([['n',node]]),requestSave(){}},containerEl:{contains:()=>true}}}]};
+  const vault={getAbstractFileByPath:(p)=>files.get(p),async create(path,markdown){
+    const file={path,extension:'md',markdown}; files.set(path,file);return file;
+  },cachedRead: async(file)=>file.markdown};
+  const plugin=new NoteDivider();plugin.app={workspace,vault};plugin.onload();
+  await plugin.processors.get('note-divider')(source,host,{sourcePath:file.path,addChild(){}});
+  const [left]=host.children[0].children[0].children;
+  const editButton=left.children[1].children[0], openButton=left.children[1].children[1];
+  await openButton.fire('click');
+  await new Promise((resolve)=>setImmediate(resolve));
+  assert.equal(opened[0].path,'Study/Lesson - Column 1.md');
+  assert.equal(editButton.hidden,true);
+  assert.ok(node.text.includes('note-divider-file: Study%2FLesson%20-%20Column%201.md -->\nLeft prose'));
+  assert.deepEqual(calls.at(-1).slice(1,4),['Left prose',left.children[0],opened[0].path]);
+  await openButton.fire('click');
+  assert.equal(opened.length,2);
+  assert.equal(files.size,2);
+});
+
+ test('multi-column widths and native note references retain all other columns and graph source', () => {
+  const graph='\`\`\`sketchgraph\n{"id":"one"}\n\`\`\`';
+  const source=['left',graph,'right'].join('\n'+split+'\n');
+  const raw='~~~note-divider\n'+source+'\n~~~';
+  const resized=NoteDivider.replaceWidth(raw,source,[22,45,33]);
+  assert.match(resized.source,/<!-- note-divider-widths: 22,45,33 -->/);
+  assert.deepEqual(NoteDivider.readMultiColumns(resized.source).widths,[22,45,33]);
+  assert.deepEqual(splitColumns(resized.source),['left',graph,'right']);
+  const note=NoteDivider.replaceColumnFile(resized.next,resized.source,2,'Study/Right.md');
+  assert.deepEqual(splitColumns(note.source).slice(0,2), ['left',graph]);
+  assert.deepEqual(NoteDivider.linkedColumn(splitColumns(note.source)[2]), {path:'Study/Right.md',markdown:'right'});
+  assert.deepEqual(NoteDivider.readMultiColumns(note.source).widths,[22,45,33]);
 });

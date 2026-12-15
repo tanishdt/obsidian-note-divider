@@ -34,3 +34,48 @@
 .note-divider-edit-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 .note-divider-status:empty { display: none; }
 .note-divider-status { color: var(--text-error, #b22); }
+
+/* The splitter has a roomy hit area while the visible divider stays thin. */
+.note-separator-grid.note-divider-resizable {
+  grid-template-columns: var(--note-divider-columns, minmax(0, 1fr) .9rem minmax(0, 1fr));
+  min-inline-size: var(--note-divider-minimum, 390px);
+}
+.note-divider-resizable > .note-separator-column {
+  padding-inline: clamp(.35rem, 1.5vw, .7rem);
+}
+.note-divider-resizable > .note-separator-column:first-child { padding-inline-start: 0; }
+.note-divider-resizable > .note-separator-column:last-child { padding-inline-end: 0; }
+.note-divider-splitter {
+  position: relative;
+  min-block-size: 2rem;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: 4px;
+}
+.note-divider-splitter::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(50% - .5px);
+  inline-size: 1px;
+  border-radius: 2px;
+  background: var(--background-modifier-border, #8886);
+}
+.note-divider-splitter:hover::before,
+.note-divider-splitter:focus-visible::before,
+.note-divider-resizing > .note-divider-splitter::before {
+  inset-inline-start: calc(50% - 1px);
+  inline-size: 2px;
+  background: var(--interactive-accent, #7864ff);
+}
+.note-divider-splitter:focus-visible {
+  outline: 2px solid var(--interactive-accent, #7864ff);
+  outline-offset: -2px;
+}
+.note-divider-resizing { cursor: col-resize; user-select: none; }
+
+.note-divider-count-form { display: grid; gap: .75rem; }
+.note-divider-count-label { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+.note-divider-count-form .note-divider-edit-actions { justify-content: flex-end; }
