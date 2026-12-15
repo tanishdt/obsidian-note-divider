@@ -1,9 +1,9 @@
 {
   "id": "note-separator",
   "name": "Note Divider",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.6.0",
-  "description": "Put two Markdown sections side by side with a vertical divider in notes and Canvas text cards.",
+  "description": "Put two to six resizable Markdown columns in notes and Canvas cards, and open any column as a real note.",
   "author": "Tanish Vijay",
   "authorUrl": "https://tanish.digital/",
   "isDesktopOnly": false

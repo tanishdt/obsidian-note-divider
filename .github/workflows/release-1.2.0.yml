@@ -1,0 +1,26 @@
+name: Publish Note Divider 1.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-1.2.0.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'tanishdt/obsidian-note-divider'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          node --check main.js
+          node --test
+          node -e 'if (require("./manifest.json").version !== "1.2.0") process.exit(1)'
+          test -s styles.css
+      - name: Publish BRAT assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view 1.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create 1.2.0 main.js manifest.json styles.css --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Note Divider 1.2.0" --latest --notes "Choose 2–6 columns, resize adjacent columns, and open columns as real Markdown notes. Existing dividers remain compatible."
