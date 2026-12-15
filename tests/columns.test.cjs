@@ -156,7 +156,7 @@ test('Edit text keeps the two rendered columns intact and saves prose only', asy
   const [content,controls]=left.children;
   assert.equal(right.children.length,2);
   await controls.children[0].fire('click');
-  let [input,actions]=controls.children[3].children;
+  let [input,actions]=controls.children[4].children;
   assert.equal(input.value,'Left prose');
   assert.equal(input.focused,true);
   assert.equal(left.children[0],content);
@@ -164,13 +164,23 @@ test('Edit text keeps the two rendered columns intact and saves prose only', asy
   await actions.children[1].fire('click');
   assert.equal(writes,0);
   await controls.children[0].fire('click');
-  [input,actions]=controls.children[3].children;
+  [input,actions]=controls.children[4].children;
   input.value='New left prose';
   await actions.children[0].fire('click');
   assert.equal(writes,1);
   assert.equal(raw,'~~~note-divider\n'+source.replace('Left prose','New left prose')+'\n~~~');
   assert.equal(left.children[0],content);
   assert.equal(controls.children[0].hidden,false);
+  await controls.children[3].fire('click');
+  [input,actions]=controls.children[4].children;
+  const nested = NoteDivider.wrapColumns('Nested left','Nested right');
+  input.value='Full Markdown\n\n'+graph+'\n\n'+nested;
+  await actions.children[0].fire('click');
+  assert.equal(writes,2);
+  assert.match(raw,/^~~~~note-divider\nFull Markdown/);
+  assert.ok(raw.includes(nested));
+  assert.ok(raw.includes(graph));
+  assert.match(raw,/Right prose\n~~~~$/);
 });
 
 test('width updates retain linked references, CRLF, graph bytes and unrelated content', () => {
@@ -208,7 +218,7 @@ test('opens a separately created Markdown file with normal source editor and pre
   assert.deepEqual(files.get(one.path),one);
 });
 
-test('Open as note keeps original inline source, presents linked Canvas preview with its real note path', async () => {
+test('Open as note keeps original inline source, presents linked Canvas preview when the renderer supplies no source path', async () => {
   const file={path:'Study/Lesson.canvas',extension:'canvas',basename:'Lesson'};
   const source='Left prose\n'+split+'\nRight prose';
   const files=new Map([[file.path,file]]);
@@ -219,12 +229,12 @@ test('Open as note keeps original inline source, presents linked Canvas preview 
   const card=el(),host=el(), opened=[];
   const node={nodeEl:card,text:'~~~note-divider\n'+source+'\n~~~',setText(next){this.text=next;}};
   const workspace={getLeaf:()=>({async openFile(file){opened.push(file);}}),setActiveLeaf(){},
-    getLeavesOfType:()=>[{view:{file,canvas:{nodes:new Map([['n',node]]),requestSave(){}},containerEl:{contains:()=>true}}}]};
+    getLeavesOfType:()=>[{view:{file,canvas:{nodes:new Map([['n',node]]),requestSave(){}},containerEl:{contains:el=>el===card || el===host}}}]};
   const vault={getAbstractFileByPath:(p)=>files.get(p),async create(path,markdown){
     const file={path,extension:'md',markdown}; files.set(path,file);return file;
   },cachedRead: async(file)=>file.markdown};
   const plugin=new NoteDivider();plugin.app={workspace,vault};plugin.onload();
-  await plugin.processors.get('note-divider')(source,host,{sourcePath:file.path,addChild(){}});
+  await plugin.processors.get('note-divider')(source,host,{sourcePath:"",addChild(){}});
   const [left]=host.children[0].children[0].children;
   const editButton=left.children[1].children[0], openButton=left.children[1].children[1];
   await openButton.fire('click');
@@ -250,4 +260,63 @@ test('Open as note keeps original inline source, presents linked Canvas preview 
   assert.deepEqual(splitColumns(note.source).slice(0,2), ['left',graph]);
   assert.deepEqual(NoteDivider.linkedColumn(splitColumns(note.source)[2]), {path:'Study/Right.md',markdown:'right'});
   assert.deepEqual(NoteDivider.readMultiColumns(note.source).widths,[22,45,33]);
+});
+
+test('all multi-row choices round-trip with cells in row-major order', () => {
+  for (let columns = 2; columns <= 6; columns++) {
+    for (let rows = 1; rows <= 6; rows++) {
+      const expected = Array.from({length:columns*rows}, (_, i) => 'Cell ' + (i+1));
+      const raw = NoteDivider.wrapColumnList(expected, columns, rows);
+      const source = raw.split('\n').slice(1,-1).join('\n');
+      const block = NoteDivider.readMultiColumns(source);
+      assert.deepEqual(block.parts.map(part=>part.trim()), expected);
+      assert.equal(block.columns, columns);
+      assert.equal(block.rows, rows);
+      assert.equal(block.widths.length, columns);
+    }
+  }
+  assert.throws(() => NoteDivider.readMultiColumns('<!-- note-divider-grid: 2x6 -->\nleft\n' + split + '\nright'), /12 cells/);
+  assert.throws(() => NoteDivider.readMultiColumns('<!-- note-divider-grid: 9x2 -->\nleft\n' + split + '\nright'), /2–6/);
+});
+
+test('grid width, prose and linked-note edits target only the requested row-major cell', () => {
+  const raw = NoteDivider.wrapColumnList(['left', 'right', 'third', 'fourth'],2,2);
+  const source = raw.split('\n').slice(1,-1).join('\n');
+  const sized = NoteDivider.replaceWidth(raw,source,[34,66]);
+  const edit = NoteDivider.replaceDivider(sized.next,sized.source,2,['new third']);
+  const linked = NoteDivider.replaceColumnFile(edit.next,edit.source,3,'Study/Last cell.md');
+  const model = NoteDivider.readMultiColumns(linked.source);
+  assert.equal(model.rows,2);
+  assert.deepEqual(model.widths,[34,66]);
+  assert.deepEqual(model.parts.slice(0,3).map(p=>p.trim()),['left','right','new third']);
+  assert.equal(NoteDivider.linkedColumn(model.parts[3]).path,'Study/Last cell.md');
+});
+
+test('whole-cell Markdown accepts fenced graphs and grows a conflicting outer fence', () => {
+  const raw = NoteDivider.wrapColumnList(['left', 'right', 'third', 'fourth'],2,2);
+  const source = raw.split('\n').slice(1,-1).join('\n');
+  const markdown = '# Chart\n\n~~~sketchgraph\n{"items":[]}\n' + split + '\n~~~';
+  const changed = NoteDivider.replaceCellMarkdown(raw, source, 3, markdown);
+  assert.match(changed.next,/^~~~~note-divider\n/);
+  assert.match(changed.next,/\n~~~~$/);
+  assert.deepEqual(splitColumns(changed.source).map(x=>x.trim()),['left','right','third',markdown]);
+  assert.equal(NoteDivider.replaceCellMarkdown(changed.next, changed.source, 3, markdown).next,changed.next);
+  assert.throws(()=>NoteDivider.replaceCellMarkdown(raw,source,3,split),/divider markers/);
+  assert.throws(()=>NoteDivider.replaceCellMarkdown(raw,source,3,'~~~sketchgraph\nunclosed'),/Close the code block/);
+});
+
+test('Insert divider creates the requested grid and preserves selected Markdown at top-left', () => {
+  const plugin=new NoteDivider(); plugin.onload();
+  let text;
+  plugin.command.editorCallback({
+    getValue:()=> 'Selected title',
+    getSelection:()=> 'Selected title', getCursor:()=>({line:0,ch:0}), getLine:()=> 'Selected title',
+    replaceRange:(s)=>{text=s;}
+  });
+  activeModal.apply(2,6);
+  const block=NoteDivider.readMultiColumns(text.trimEnd().split('\n').slice(1,-1).join('\n'));
+  assert.equal(block.rows,6);
+  assert.equal(block.parts.length,12);
+  assert.equal(block.parts[0].trim(),'Selected title');
+  assert.equal(block.parts.at(-1).trim(),'Row 6, column 2');
 });

@@ -1,9 +1,9 @@
 {
   "id": "note-separator",
   "name": "Note Divider",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minAppVersion": "1.6.0",
-  "description": "Put two to six resizable Markdown columns in notes and Canvas cards, and open any column as a real note.",
+  "description": "Arrange Markdown in resizable grids in notes and Canvas cards, and open any cell as a real note.",
   "author": "Tanish Vijay",
   "authorUrl": "https://tanish.digital/",
   "isDesktopOnly": false

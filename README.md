@@ -1,10 +1,12 @@
 # Note Divider
 
-Place two to six Markdown sections side by side, with resizable dividers. Use it inside a regular note or one existing Canvas text card.
+Arrange Markdown in 2–6 columns and 1–6 rows, with resizable column dividers. Use it inside a regular note or one existing Canvas text card.
 
 ## Latest release
 
-[1.2.0](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.2.0)
+[1.3.0](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.3.0)
+
+Choose columns and rows independently. Existing one-row dividers render as before.
 
 Choose **Edit text** beneath a rendered column to update its prose without switching the whole block to source mode. Embedded SketchGraph charts remain visible; use **Edit graph** for labels or drawing changes. Existing `note-separator` blocks still work.
 
@@ -26,22 +28,22 @@ Write Markdown here too.
 ~~~
 ````
 
-Open the command palette (**Ctrl/Cmd+P**), choose **Note Divider: Insert divider**, then select **2–6 columns**. Odd column counts work too. If you select text first, it becomes the first column.
+Open the command palette (**Ctrl/Cmd+P**), choose **Note Divider: Insert divider**, then select **Columns** and **Rows**. For example, choose 2 columns and 4 rows for 8 cells. If you select text first, it becomes the top-left cell.
 
-- Use one `<!-- split -->` line between each pair of columns, with content in every column.
+- In source mode, the optional first line `<!-- note-divider-grid: 2x4 -->` sets **columns × rows**. Fill cells from left to right, then top to bottom, with one `<!-- split -->` line between each pair of cells. Without a grid line, the divider uses one row.
 - Use **tildes** for the outer block and **backticks** for nested code blocks, including SketchGraph. Nested plugin content requires its own plugin to be enabled.
-- Drag a divider to resize its two neighboring columns. The proportions are saved with that block. Use the arrow keys to resize a focused divider, or double-click it to even out the pair.
+- Drag a divider to resize its two neighboring columns across every row. The proportions are saved with that block. Use the arrow keys to resize a focused divider, or double-click it to even out the pair.
 - Narrow cards scroll horizontally so the columns stay intact. Enlarge the card for more room.
 
 ## Open a column as a real note
 
 Choose **Open as note** under a rendered column. The first click copies the column to a new Markdown file next to the original note or Canvas, keeps the original inline copy as a fallback, and opens the new file in a normal Obsidian tab. Subsequent clicks reopen that file. Use the normal editor and commands there, such as **SketchGraph: Insert graph** when SketchGraph is installed. The divider shows the linked note as a rendered preview and refreshes it when the file changes. If the linked note is missing or moved, the saved inline copy remains visible. The native editor opens in its own tab, not inside the column.
 
-## Edit prose without opening another note
+## Edit a cell without opening another note
 
 In Reading view or on a rendered Canvas text card, choose **Edit text** below the column you want to change. The columns stay in place. Each text section gets its own Markdown field; SketchGraph charts and other fenced blocks remain visible and are never included in those fields. Use **Save** to apply the text or **Cancel** to discard it. Use SketchGraph’s own editor for labels inside charts.
 
-You can still open Obsidian's source editor when you intentionally want to edit the whole block. If the original block changed while you were editing or the correct block cannot be identified, Note Divider refuses to overwrite it.
+Choose **Edit Markdown** to paste or replace all content within a cell, including fenced SketchGraph code, tables, and other Markdown. Use **Edit text** to change prose without touching existing charts. Open Obsidian's source editor to change the entire divider or its split markers. If the original block changed while you were editing or the correct block cannot be identified, Note Divider refuses to overwrite it.
 
 ## Install through BRAT
 

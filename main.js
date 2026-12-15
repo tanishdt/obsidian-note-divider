@@ -94,7 +94,7 @@ function validateProse(value) {
 
 function sourceOf(block) { return writeMultiColumns(block); }
 
-function replaceBlock(raw, source, mutate) {
+function replaceBlock(raw, source, mutate, fitFence = false) {
   const lines = raw.split('\n');
   const clean = lines.map((line) => line.replace(/\r$/, ''));
   const targets = [];
@@ -115,6 +115,18 @@ function replaceBlock(raw, source, mutate) {
   const updated = mutate(actual);
   if (updated === actual) return { count: 1, next: raw, source: actual };
   const cr = lines[start].endsWith('\r') ? '\r' : '';
+  if (fitFence) {
+    const outer = fenceStart(clean[start])[1];
+    const inner = updated.split('\n').map(line => /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1] ?? '')
+      .filter(fence => fence[0] === outer[0]);
+    const length = Math.max(outer.length, ...inner.map(fence => fence.length + 1));
+    if (length > outer.length) {
+      const grow = line => line.replace(/^( {0,3})(\x60{3,}|~{3,})/, (_, indent, fence) =>
+        indent + fence[0].repeat(Math.max(fence.length, length)));
+      lines[start] = grow(lines[start]);
+      lines[end] = grow(lines[end]);
+    }
+  }
   return {
     count: 1,
     next: [...lines.slice(0, start + 1), ...updated.split('\n').map((line) => line + cr), ...lines.slice(end)].join('\n'),
@@ -132,6 +144,30 @@ function replaceDivider(raw, source, column, values) {
     block.parts[column] = nextPart;
     return sourceOf(block);
   });
+}
+
+function replaceCellMarkdown(raw, source, index, value) {
+  return replaceBlock(raw, source, actual => {
+    const block = readColumns(actual);
+    if (linkedColumn(block.parts[index]).path) throw new Error('Open the linked note to change its Markdown.');
+    const markdown = String(value ?? '').replace(/\r\n?/g, '\n');
+    if (!markdown.trim()) throw new Error('Leave some content in each cell.');
+    let fence = null;
+    for (const line of markdown.split('\n')) {
+      if (fence) {
+        if (fenceEnd(line, fence)) fence = null;
+      } else if (fenceStart(line)) fence = fenceStart(line)[1];
+      else if (/^ {0,3}<!-- (?:split -->|note-divider-(?:grid|widths?|file):)/.test(line)) {
+        throw new Error('Edit the whole divider in source mode to change divider markers.');
+      }
+    }
+    if (fence) throw new Error('Close the code block before saving this cell.');
+    if (markdown === proseValue(block.parts[index])) return actual;
+    const before = /^\n*/.exec(block.parts[index])[0];
+    const after = /\n*$/.exec(block.parts[index])[0];
+    block.parts[index] = before + proseValue(markdown) + after;
+    return sourceOf(block);
+  }, true);
 }
 
 function replaceWidth(raw, source, ratio) {
@@ -172,6 +208,17 @@ function keepRendered(el) {
   for (const type of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'keydown', 'keyup', 'focusin']) {
     el.addEventListener(type, (event) => event.stopPropagation());
   }
+}
+
+function dividerSourcePath(app, host, path) {
+  const file = path && app.vault?.getAbstractFileByPath(path);
+  if (file?.extension === 'md' || file?.extension === 'canvas') return path;
+  const card = host.closest?.('.canvas-node');
+  if (!card) return path;
+  const views = (app.workspace?.getLeavesOfType('canvas') ?? []).map(leaf => leaf.view)
+    .filter(view => view.file?.extension === 'canvas' && view.containerEl?.contains(card));
+  // Never fall back to an unrelated active Canvas.
+  return views.length === 1 ? views[0].file.path : path;
 }
 
 async function savePatch(app, host, path, patch) {
@@ -256,7 +303,7 @@ async function openColumnFile(app, file) {
   app.workspace.setActiveLeaf(leaf, { focus: true });
 }
 
-function attachTextEditor(column, index, state, render, save, openNote) {
+function attachTextEditor(column, index, state, render, save, openNote, saveMarkdown) {
   const controls = add(column, 'div', 'note-divider-controls');
   keepRendered(controls);
   const toggle = button(controls, 'Edit text');
@@ -264,7 +311,9 @@ function attachTextEditor(column, index, state, render, save, openNote) {
   openButton.title = 'Create or open a real Markdown note for this column. Your original column stays as a fallback.';
   const status = add(controls, 'div', 'note-divider-status');
   status.setAttribute('role', 'status');
-  const sync = () => { toggle.hidden = !!linkedColumn(splitColumns(state.source)[index]).path; };
+  const markdown = button(controls, 'Edit Markdown');
+  markdown.title = 'Edit the whole cell, including graphs and other fenced blocks.';
+  const sync = () => { toggle.hidden = markdown.hidden = !!linkedColumn(splitColumns(state.source)[index]).path; };
   sync();
   openButton.addEventListener('click', async () => {
     if (state.editing || state.saving) return;
@@ -276,21 +325,24 @@ function attachTextEditor(column, index, state, render, save, openNote) {
   });
   toggle.setAttribute('aria-label', 'Edit text in ' + (column.getAttribute?.('aria-label') || ('column ' + (index + 1))));
   toggle.setAttribute('aria-expanded', 'false');
+  markdown.setAttribute('aria-expanded', 'false');
   let editor;
-  toggle.addEventListener('click', () => {
+  const startEdit = (full) => {
     if (editor || state.editing || state.saving) return;
     state.editing = true;
-    toggle.hidden = true;
-    toggle.setAttribute('aria-expanded', 'true');
+    toggle.hidden = markdown.hidden = true;
+    const opener = full ? markdown : toggle;
+    opener.setAttribute('aria-expanded', 'true');
     editor = add(controls, 'div', 'note-divider-editor');
-    let prose = proseParts(splitColumns(state.source)[index]).filter((part) => !part.code && part.text.trim());
+    const original = splitColumns(state.source)[index];
+    let prose = full ? [{text: original}] : proseParts(original).filter((part) => !part.code && part.text.trim());
     if (!prose.length) prose = [{ text: '' }];
     const inputs = prose.map(({text}, i) => {
       const field = add(editor, 'textarea', 'note-divider-field');
       field.value = proseValue(text);
       field.rows = Math.min(8, Math.max(2, field.value.split('\n').length + 1));
-      field.setAttribute('aria-label', 'Text section ' + (i + 1));
-      field.placeholder = 'Add text above the graph';
+      field.setAttribute('aria-label', full ? 'Cell Markdown' : 'Text section ' + (i + 1));
+      field.placeholder = full ? 'Paste Markdown, including fenced blocks' : 'Add text above the graph';
       return field;
     });
     const actions = add(editor, 'div', 'note-divider-edit-actions');
@@ -302,8 +354,8 @@ function attachTextEditor(column, index, state, render, save, openNote) {
       editor.remove();
       editor = null;
       state.editing = false;
-      toggle.hidden = false;
-      toggle.setAttribute('aria-expanded', 'false');
+      sync();
+      opener.setAttribute('aria-expanded', 'false');
     };
     cancel.addEventListener('click', close);
     commit.addEventListener('click', async () => {
@@ -311,7 +363,8 @@ function attachTextEditor(column, index, state, render, save, openNote) {
       commit.disabled = cancel.disabled = true;
       status.textContent = '';
       try {
-        state.source = await save(index, inputs.map((field) => field.value));
+        state.source = full ? await saveMarkdown(index, inputs[0].value)
+          : await save(index, inputs.map((field) => field.value));
       } catch (error) {
         status.textContent = error.message || 'Could not save this text.';
         commit.disabled = cancel.disabled = false;
@@ -323,10 +376,19 @@ function attachTextEditor(column, index, state, render, save, openNote) {
       }
     });
     inputs[0].focus();
-  });
+  };
+  toggle.addEventListener('click', () => startEdit(false));
+  markdown.addEventListener('click', () => startEdit(true));
 }
 
 const maxColumns = 6;
+const maxRows = 6;
+const gridPattern = /^ {0,3}<!-- note-divider-grid: ([0-9]+)x([0-9]+) -->[ \t]*$/;
+
+function validGrid(columns, rows) {
+  return Number.isInteger(columns) && columns >= 2 && columns <= maxColumns
+    && Number.isInteger(rows) && rows >= 1 && rows <= maxRows;
+}
 
 function evenWidths(count) {
   const quotient = Math.floor(100 / count);
@@ -342,6 +404,14 @@ function validWidths(values, count) {
 /** Keep the ordinary split delimiter; width metadata is optional and nonrendered. */
 function readMultiColumns(source) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const first = lines.findIndex(line => line.trim());
+  const gridMatch = gridPattern.exec(lines[first] ?? '');
+  const gridLine = gridMatch ? lines.splice(first, 1)[0] : '';
+  const rows = gridMatch ? Number(gridMatch[2]) : 1;
+  const declaredColumns = gridMatch ? Number(gridMatch[1]) : null;
+  if (gridMatch && !validGrid(declaredColumns, rows)) {
+    throw new Error('Use 2–6 columns and 1–6 rows.');
+  }
   const dividers = [];
   let open = null;
   for (const [i, line] of lines.entries()) {
@@ -351,8 +421,11 @@ function readMultiColumns(source) {
     if (/^ {0,3}<!-- split -->[ \t]*$/.test(line)) dividers.push(i);
   }
   if (!dividers.length) throw new Error('Put <!-- split --> on its own line between columns.');
-  if (dividers.length >= maxColumns) throw new Error('Use between 2 and ' + maxColumns + ' columns.');
-  const count = dividers.length + 1;
+  const count = declaredColumns ?? dividers.length + 1;
+  if (!gridMatch && count > maxColumns) throw new Error('Use between 2 and ' + maxColumns + ' columns.');
+  if (gridMatch && dividers.length + 1 !== count * rows) {
+    throw new Error('This grid needs ' + (count * rows) + ' cells. Put <!-- split --> between cells.');
+  }
   let widths = evenWidths(count);
   const afterFirst = lines[dividers[0] + 1] ?? '';
   const widthComment = /^ {0,3}<!-- note-divider-width(s)?: ([0-9, ]+) -->[ \t]*$/.exec(afterFirst);
@@ -369,15 +442,16 @@ function readMultiColumns(source) {
     return value;
   });
   if (parts.some(part => !part.trim())) throw new Error('Add Markdown on both sides of each split line.');
-  return { parts, delimiters: dividers.map(i => lines[i]), widths, widthComment: widthComment ? afterFirst : '' };
+  return { parts, columns: count, rows, gridLine, gridIndex: first,
+    delimiters: dividers.map(i => lines[i]), widths, widthComment: widthComment ? afterFirst : '' };
 }
 
 function writeMultiColumns(model, changedWidths) {
   const { parts, delimiters } = model;
   let widthLine = model.widthComment;
   if (changedWidths) {
-    if (!validWidths(changedWidths, parts.length)) throw new Error('Invalid column widths.');
-    const defaults = evenWidths(parts.length);
+    if (!validWidths(changedWidths, model.columns)) throw new Error('Invalid column widths.');
+    const defaults = evenWidths(model.columns);
     widthLine = changedWidths.every((value, i) => value === defaults[i]) ? ''
       : changedWidths.length === 2 ? '<!-- note-divider-width: ' + changedWidths[0] + ' -->'
       : '<!-- note-divider-widths: ' + changedWidths.join(',') + ' -->';
@@ -388,50 +462,68 @@ function writeMultiColumns(model, changedWidths) {
     if (i === 1 && widthLine) result.push(widthLine);
     result.push(parts[i]);
   }
-  return result.join('\n');
+  const source = result.join('\n');
+  if (!model.gridLine) return source;
+  const lines = source.split('\n');
+  // Keep the directive before the first cell even if editing removed its initial whitespace.
+  const first = lines.findIndex(line => line.trim());
+  lines.splice(Math.min(model.gridIndex, first), 0, model.gridLine);
+  return lines.join('\n');
 }
 
-function wrapColumnList(parts) {
-  if (!Array.isArray(parts) || parts.length < 2 || parts.length > maxColumns
-    || parts.some(part => typeof part !== 'string' || !part.trim())) throw new Error('Choose between 2 and ' + maxColumns + ' columns.');
+function wrapColumnList(parts, columns = parts?.length, rows = 1) {
+  if (!validGrid(columns, rows) || !Array.isArray(parts) || parts.length !== columns * rows
+    || parts.some(part => typeof part !== 'string' || !part.trim())) throw new Error('Choose 2–6 columns and 1–6 rows, with content in every cell.');
   const ranges = parts.join('\n').match(/^ {0,3}~{3,}/gm) || [];
   const bars = '~'.repeat(Math.max(3, ...ranges.map(f => f.trim().length + 1)));
-  return bars + language + '\n' + parts.join('\n\n' + marker + '\n\n') + '\n' + bars;
+  const grid = rows > 1 ? '<!-- note-divider-grid: ' + columns + 'x' + rows + ' -->\n' : '';
+  return bars + language + '\n' + grid + parts.join('\n\n' + marker + '\n\n') + '\n' + bars;
 }
 
 class DividerCountModal extends Modal {
   constructor(app, apply) { super(app); this.apply = apply; }
   onOpen() {
-    this.setTitle('How many columns?');
+    this.setTitle('Choose a divider layout');
     const form = add(this.contentEl, 'form', 'note-divider-count-form');
-    const label = add(form, 'label', 'note-divider-count-label');
-    label.textContent = 'Number of columns';
-    const select = add(label, 'select', 'note-divider-count-select');
-    for (let count = 2; count <= maxColumns; count++) {
-      const option = add(select, 'option', '');
-      option.value = String(count);
-      option.textContent = String(count);
-    }
+    const pick = (name, min, max) => {
+      const label = add(form, 'label', 'note-divider-count-label');
+      label.textContent = name;
+      const select = add(label, 'select', 'note-divider-count-select');
+      for (let count = min; count <= max; count++) {
+        const option = add(select, 'option', '');
+        option.value = option.textContent = String(count);
+      }
+      return select;
+    };
+    const columns = pick('Columns', 2, maxColumns);
+    const rows = pick('Rows', 1, maxRows);
+    const summary = add(form, 'div', 'note-divider-layout-summary');
+    summary.setAttribute('aria-live', 'polite');
+    const update = () => { summary.textContent = Number(columns.value) * Number(rows.value) + ' cells'; };
+    update();
     const actions = add(form, 'div', 'note-divider-edit-actions');
     const insert = button(actions, 'Insert divider');
     insert.type = 'submit';
     insert.classList.add('mod-cta');
     button(actions, 'Cancel').addEventListener('click', () => this.close());
     // Enter confirms the selected number; arrows still change the selection.
-    select.addEventListener('keydown', event => {
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      form.requestSubmit(insert);
-    });
+    for (const select of [columns, rows]) {
+      select.addEventListener('change', update);
+      select.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        form.requestSubmit(insert);
+      });
+    }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const count = Number(select.value);
-      if (!Number.isInteger(count) || count < 2 || count > maxColumns) return;
-      try { this.apply(count); }
+      const width = Number(columns.value), height = Number(rows.value);
+      if (!validGrid(width, height)) return;
+      try { this.apply(width, height); }
       catch (error) { new Notice(error.message || 'Could not insert the divider.'); }
       this.close();
     });
-    select.focus();
+    columns.focus();
   }
   onClose() { this.contentEl.replaceChildren(); }
 }
@@ -445,20 +537,25 @@ function insertDividerWithPicker(app, editor, owner) {
   const lead = from.ch || (from.line > 0 && editor.getLine(from.line - 1).trim()) ? '\n\n' : '';
   const tail = editor.getLine(to.line).slice(to.ch).trim() ? '\n\n' : '\n';
   const expectedCm = editor.cm;
-  new DividerCountModal(app, count => {
+  new DividerCountModal(app, (count, rows = 1) => {
     if (editor.getValue() !== original || (snapshot && owner.file !== snapshot)
       || (expectedCm && (!expectedCm.dom.isConnected || expectedCm !== editor.cm))) {
       throw new Error('The editor changed. Open the divider command again.');
     }
-    const headings = count === 2 ? ['Left column','Right column'] : Array.from({ length: count }, (_, i) => 'Column ' + (i + 1));
+    const headings = rows > 1 ? Array.from({ length: count * rows }, (_, i) => gridCellName(i, count))
+      : count === 2 ? ['Left column','Right column'] : Array.from({ length: count }, (_, i) => 'Column ' + (i + 1));
     if (selected.trim()) headings[0] = selected;
-    editor.replaceRange(lead + wrapColumnList(headings) + tail, from, to, 'note-divider');
+    editor.replaceRange(lead + wrapColumnList(headings, count, rows) + tail, from, to, 'note-divider');
     editor.focus?.();
   }).open();
 }
 
+function gridCellName(index, columns) {
+  return 'Row ' + (Math.floor(index / columns) + 1) + ', column ' + (index % columns + 1);
+}
+
 /** Resize adjacent pairs without moving the remaining columns. All sizes sum to 100. */
-function installColumnSplitters(layout, columns, current, save, onError = () => {}) {
+function installColumnSplitters(layout, columns, current, save, onError = () => {}, rows = 1) {
   const count = columns.length;
   const min = count === 2 ? 15 : 8;
   let saved = validWidths(current, count) ? [...current] : evenWidths(count);
@@ -502,6 +599,10 @@ function installColumnSplitters(layout, columns, current, save, onError = () => 
     bar.setAttribute('aria-label', 'Resize columns ' + (i + 1) + ' and ' + (i + 2));
     bar.setAttribute('aria-orientation', 'vertical');
     bar.title = 'Drag to resize adjacent columns. Double-click to even them out.';
+    if (rows > 1) {
+      bar.style.gridColumn = String(i * 2 + 2);
+      bar.style.gridRow = '1 / span ' + rows;
+    }
     layout.insertBefore(bar, columns[i + 1]);
     bar.addEventListener('pointerdown', event => {
       if (event.button !== 0 || active || saving) return;
@@ -563,19 +664,31 @@ class NoteDivider extends Plugin {
       const layout = add(frame, 'div', 'note-separator-grid');
       const component = new MarkdownRenderChild(frame);
       ctx.addChild(component);
-      const names = block.parts.length === 2 ? ['Left column', 'Right column'] : block.parts.map((_, i) => 'Column ' + (i + 1));
-      const columns = names.map((name) => {
+      const isGrid = block.rows > 1;
+      if (isGrid) layout.classList.add('note-divider-multi-row');
+      const names = isGrid ? block.parts.map((_, i) => gridCellName(i, block.columns))
+        : block.parts.length === 2 ? ['Left column', 'Right column'] : block.parts.map((_, i) => 'Column ' + (i + 1));
+      const columns = names.map((name, i) => {
         const el = add(layout, 'section', 'note-separator-column');
         el.setAttribute('aria-label', name);
+        if (isGrid) {
+          const col = i % block.columns;
+          el.style.gridRow = String(Math.floor(i / block.columns) + 1);
+          el.style.gridColumn = String(col * 2 + 1);
+          if (i >= block.columns) el.classList.add('note-divider-not-first-row');
+          if (col === 0) el.classList.add('note-divider-first-column');
+          if (col === block.columns - 1) el.classList.add('note-divider-last-column');
+        }
         return el;
       });
       const state = { source, editing: false, saving: false };
+      const ownerPath = () => dividerSourcePath(this.app, host, ctx.sourcePath);
       const layers = columns.map((column) => ({ host: add(column, 'div', 'note-divider-content'), child: null }));
       const render = async (index) => {
         const layer = layers[index];
         const target = linkedColumn(splitColumns(state.source)[index]);
         let markdown = target.markdown;
-        let path = ctx.sourcePath || '';
+        let path = ownerPath() || '';
         let message;
         if (target.path) {
           const file = getColumnFile(this.app.vault, target.path);
@@ -603,15 +716,18 @@ class NoteDivider extends Plugin {
         component.addChild(child);
         await MarkdownRenderer.render(this.app, markdown, layer.host, path, child);
       };
-      const save = (index, values) => saveText(this.app, host, ctx.sourcePath, state.source, index, values);
+      const save = (index, values) => saveText(this.app, host, ownerPath(), state.source, index, values);
+      const saveMarkdown = (index, value) => savePatch(this.app, host, ownerPath(),
+        raw => replaceCellMarkdown(raw, state.source, index, value));
       const open = async (index) => {
         const target = linkedColumn(splitColumns(state.source)[index]);
         let file = getColumnFile(this.app.vault, target.path);
         if (!file) {
           if (target.path) throw new Error('Could not find ' + target.path + '. Move the note back or update the link in divider source.');
-          file = await createColumnFile(this.app, ctx.sourcePath, index, target.markdown);
+          const path = ownerPath();
+          file = await createColumnFile(this.app, path, index, target.markdown);
           try {
-            state.source = await savePatch(this.app, host, ctx.sourcePath,
+            state.source = await savePatch(this.app, host, path,
               (raw) => replaceColumnFile(raw, state.source, index, file.path));
           } catch (error) {
             throw new Error('Created ' + file.path + ' but could not link it. The original column is intact. ' + error.message);
@@ -620,14 +736,14 @@ class NoteDivider extends Plugin {
         }
         await openColumnFile(this.app, file);
       };
-      columns.forEach((column, index) => attachTextEditor(column, index, state, render, save, open));
+      columns.forEach((column, index) => attachTextEditor(column, index, state, render, save, open, saveMarkdown));
       if (typeof layout.insertBefore === 'function') {
-        installColumnSplitters(layout, columns, block.widths, async (ratio) => {
+        installColumnSplitters(layout, columns.slice(0, block.columns), block.widths, async (ratio) => {
           if (state.editing || state.saving) throw new Error('Finish editing the column before resizing.');
           state.saving = true;
-          try { state.source = await savePatch(this.app, host, ctx.sourcePath, (raw) => replaceWidth(raw, state.source, ratio)); }
+          try { state.source = await savePatch(this.app, host, ownerPath(), (raw) => replaceWidth(raw, state.source, ratio)); }
           finally { state.saving = false; }
-        }, (error) => new Notice(error.message));
+        }, (error) => new Notice(error.message), block.rows);
       }
       if (typeof component.registerEvent === 'function' && typeof this.app.vault?.on === 'function') {
         const refresh = (...paths) => {
@@ -673,3 +789,5 @@ module.exports.openColumnFile = openColumnFile;
 module.exports.readMultiColumns = readMultiColumns;
 module.exports.wrapColumnList = wrapColumnList;
 module.exports.DividerCountModal = DividerCountModal;
+
+module.exports.replaceCellMarkdown = replaceCellMarkdown;
