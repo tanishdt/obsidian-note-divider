@@ -4,7 +4,9 @@ Arrange Markdown in 2–6 columns and 1–6 rows, with resizable column dividers
 
 ## Latest release
 
-[1.3.0](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.3.0)
+[1.3.1](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.3.1)
+
+When copying rendered text, the cell editor keeps supported formatting such as highlights, colours, font size, bold and italics. For charts or other fenced blocks, copy from source mode and paste the raw Markdown into **Edit Markdown**.
 
 Choose columns and rows independently. Existing one-row dividers render as before.
 

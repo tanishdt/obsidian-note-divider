@@ -303,6 +303,63 @@ async function openColumnFile(app, file) {
   app.workspace.setActiveLeaf(leaf, { focus: true });
 }
 
+// Retain a small, explicit allowlist of clipboard formatting without inserting clipboard DOM.
+function formattedPaste(field, event) {
+  const clip = event.clipboardData;
+  const plain = clip?.getData('text/plain') || '';
+  const html = clip?.getData('text/html') || '';
+  if (!html || html.length > 200000 || event.defaultPrevented) return;
+  // Source-mode Markdown (including code and plugin markup) must retain its exact clipboard text.
+  if (/(?:^|\n) {0,3}(?:\x60{3,}|~{3,}|<!--)|<span\b|==[^=\n]+==|\[\[|\$[^$\n]+\$|(?:^|\n)\s*(?:[-*+]|\d+[.)])\s+\S|(?:^|\n)\s*#{1,6}\s|(?:\*\*|__|~~)\S/.test(plain)) return;
+  const fragment = field.ownerDocument.createElement('template');
+  if (!fragment.content || typeof field.setRangeText !== 'function') return;
+  fragment.innerHTML = html;
+  const root = fragment.content;
+  if (root.querySelector('pre, table, img, svg, math, .cm-line, [data-language], .internal-embed, .math')) return;
+  const escape = (s) => s.replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
+  const tags = new Map([['B','strong'],['STRONG','strong'],['I','em'],['EM','em'],['U','u'],['S','s'],['STRIKE','s'],['DEL','s'],['MARK','mark'],['CODE','code'],['SUB','sub'],['SUP','sup']]);
+  const color = /^(?:#[0-9a-f]{3,8}|[a-z]{1,30}|(?:rgba?|hsla?)\([\d.% ,/+-]+\))$/i;
+  const decoration = /^(?:none|underline|line-through|overline)(?: (?:underline|line-through|overline))*$/i;
+  const properties = [['color',color],['background-color',color],['font-size',/^\d+(?:\.\d+)?(?:px|pt|em|rem|%)$/i],['font-weight',/^(?:normal|bold|bolder|lighter|[1-9]00)$/i],['font-style',/^(?:normal|italic|oblique)$/i],['text-decoration',decoration],['text-decoration-line',decoration]];
+  let rich = false, unsupported = false;
+  function walk(n, depth = 0) {
+    if (depth > 48) { unsupported = true; return ''; }
+    if (n.nodeType === 3) return escape(n.data.replace(/[\r\n]/g, ' '));
+    if (n.nodeType !== 1) return '';
+    const tag = n.tagName;
+    if (['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','META','LINK','HEAD'].includes(tag)) return '';
+    if (!tags.has(tag) && !/^(SPAN|BR|P|DIV|H[1-6]|UL|OL|LI|BLOCKQUOTE|A|BODY|HTML)$/.test(tag)) { unsupported = true; return ''; }
+    if (tag === 'BR') return '\n';
+    if (tag === 'UL' || tag === 'OL') {
+      rich = true;
+      return '\n\n' + Array.from(n.children).map((li,i) => (tag === 'UL' ? '- ' : ((Number(n.getAttribute('start')) || 1) + i) + '. ')
+        + walk(li, depth + 1).trim().replace(/\n/g, '\n    ')).join('\n') + '\n\n';
+    }
+    let inner = Array.from(n.childNodes, c => walk(c, depth + 1)).join('');
+    if (!inner.trim()) return inner;
+    if (tag === 'A') {
+      const href = n.getAttribute('href') || '';
+      if (/^(?:https?:\/\/|mailto:)[^\u0000-\u0020<>"\x27]+$/i.test(href)) { rich = true; inner = '<a href="' + escape(href) + '">' + inner + '</a>'; }
+      else { unsupported = true; }
+    }
+    const css = properties.map(([key, pattern]) => [key, n.style?.getPropertyValue(key).trim() || '', pattern])
+      .filter(([, value, pattern]) => value && pattern.test(value)).map(([key, value]) => key + ': ' + value + ';').join(' ');
+    const inline = tags.get(tag);
+    if (inline) { rich = true; inner = '<' + inline + '>' + inner + '</' + inline + '>'; }
+    if (css && !inner.includes('\n')) { rich = true; inner = '<span data-inkwell="1" style="' + css + '">' + inner + '</span>'; }
+    if (/^H[1-6]$/.test(tag)) { rich = true; return '\n\n' + '#'.repeat(Number(tag[1])) + ' ' + inner.trim() + '\n\n'; }
+    if (tag === 'BLOCKQUOTE') { rich = true; return '\n\n' + inner.trim().split('\n').map(s => '> ' + s).join('\n') + '\n\n'; }
+    if (tag === 'P' || tag === 'DIV') return '\n\n' + inner.trim() + '\n\n';
+    return inner;
+  }
+  const value = Array.from(root.childNodes, n => walk(n)).join('').replace(/\n{3,}/g, '\n\n').trim();
+  if (!rich || !value || unsupported) return;
+  event.preventDefault();
+  field.setRangeText(value, field.selectionStart, field.selectionEnd, 'end');
+  const Event = field.ownerDocument.defaultView?.Event;
+  if (Event) field.dispatchEvent(new Event('input', {bubbles:true}));
+}
+
 function attachTextEditor(column, index, state, render, save, openNote, saveMarkdown) {
   const controls = add(column, 'div', 'note-divider-controls');
   keepRendered(controls);
@@ -340,6 +397,7 @@ function attachTextEditor(column, index, state, render, save, openNote, saveMark
     const inputs = prose.map(({text}, i) => {
       const field = add(editor, 'textarea', 'note-divider-field');
       field.value = proseValue(text);
+      field.addEventListener('paste', event => formattedPaste(field, event));
       field.rows = Math.min(8, Math.max(2, field.value.split('\n').length + 1));
       field.setAttribute('aria-label', full ? 'Cell Markdown' : 'Text section ' + (i + 1));
       field.placeholder = full ? 'Paste Markdown, including fenced blocks' : 'Add text above the graph';
