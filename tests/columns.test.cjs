@@ -320,3 +320,144 @@ test('Insert divider creates the requested grid and preserves selected Markdown 
   assert.equal(block.parts[0].trim(),'Selected title');
   assert.equal(block.parts.at(-1).trim(),'Row 6, column 2');
 });
+
+function ownershipFixture({ canvas = false, duplicate = false, misplaced = false, sourcePath } = {}) {
+  const source = '## Left\n\n**Original left**\n' + split + '\n## Right\n\n**Original right**';
+  const block = '~~~note-divider\n' + source + '\n~~~';
+  const file = { path: canvas ? 'Study/Review.canvas' : 'Study/Review.md', basename: 'Review', extension: canvas ? 'canvas' : 'md' };
+  const unrelated = { path: 'Study/Other.md', basename: 'Other', extension: 'md' };
+  const files = new Map([[file.path, file], [unrelated.path, unrelated]]);
+  const fresh = (doc, name) => ({
+    ownerDocument: doc, className: name || '', children: [], parentElement: null, dataset: {}, handlers: new Map(), attrs: {}, isConnected: true,
+    appendChild(n) { n.parentElement = this; this.children.push(n); },
+    replaceChildren() { this.children.length=0; },
+    remove() { this.parentElement.children = this.parentElement.children.filter(n => n !== this); },
+    contains(node) { for (let p = node; p; p = p.parentElement) if (p === this) return true; return false; },
+    closest(query) { for (let p = this; p; p = p.parentElement) if (p.matches(query)) return p; return null; },
+    matches(query) { return query.split(',').some(q=>this.className.split(' ').includes(q.trim().slice(1))); },
+    getAttribute(key) { return this.attrs[key]; }, setAttribute(key, value) { this.attrs[key] = value; },
+    focus() {},
+    addEventListener(type, handler) { (this.handlers.get(type) || (this.handlers.set(type, []), this.handlers.get(type))).push(handler); },
+    async click() { for (const fn of this.handlers.get('click') || []) await fn({stopPropagation(){}}); }
+  });
+  const doc = { createElement: () => fresh(doc) };
+  const viewEl=fresh(doc), host=fresh(doc), card=fresh(doc,'canvas-node'), otherCard=fresh(doc,'canvas-node');
+  if (!misplaced && canvas) { viewEl.appendChild(card); viewEl.appendChild(otherCard); card.appendChild(host); }
+  if (!misplaced && !canvas) viewEl.appendChild(host);
+  let raw = 'Top\n' + block + (duplicate ? '\n' + block : '') + '\nBottom';
+  const writes=[], opened=[], saved=[], creates=[], vaultReads=[];
+  const editor = {
+    getValue: () => raw, offsetToPos: i => i,
+    replaceRange(value,start,end) { writes.push(file.path); raw = raw.slice(0,start) + value + raw.slice(end); }
+  };
+  const a={nodeEl:card,text:block,setText(value){this.text=value;}}, b={nodeEl:otherCard,text:block,setText(value){this.text=value;}};
+  let leaves = canvas
+    ? { canvas: [{containerEl:viewEl,view:{file,canvas:{nodes:new Map([['a',a],['b',b]]),requestSave(){saved.push(file.path);}}}}], markdown:[] }
+    : { markdown: [{view:{contentEl:viewEl,file,getMode:()=> 'source',editor}}], canvas:[] };
+  leaves.markdown.push({view:{containerEl:fresh(doc),file:unrelated,getMode:()=> 'source',
+    editor:{getValue:()=>block,offsetToPos:i=>i,replaceRange(){writes.push(unrelated.path);}}}});
+  const vault={
+    getAbstractFileByPath: p => files.get(p),
+    async process(target, fn) { writes.push(target.path); raw = fn(raw); },
+    async read(target) { vaultReads.push(target.path); return target.path === file.path ? raw : block; },
+    async cachedRead(target) { return target.markdown; },
+    async create(path,markdown) { creates.push(path); const newFile={path,markdown,extension:'md'}; files.set(path,newFile); return newFile; }
+  };
+  const plugin = new NoteDivider();
+  plugin.app = {vault,workspace:{
+    getLeavesOfType:type=>leaves[type] || [], getActiveFile(){throw Error('Must not resolve from selected note');},
+    getLeaf:()=>({async openFile(target){opened.push(target);}}),setActiveLeaf(){}
+  }};
+  plugin.onload();
+  return { source, file, unrelated, host, viewEl, writes, opened, saved, creates, vaultReads, a, b, block,
+    raw:()=>raw, getLeaves:()=>leaves,
+    async render(path = sourcePath){await plugin.processors.get('note-divider')(source,host,{sourcePath:path,addChild(){}});return host.children[0].children[0].children[1].children[1];}
+  };
+}
+
+async function clickEdit(controls, index, value) {
+  await controls.children[index].click();
+  const panel=controls.children[4];
+  const field=panel.children[0];
+  field.value=value;
+  const commit=panel.children.at(-2).children[0];
+  await commit.click();
+  return panel.children.at(-1).textContent;
+}
+
+test('right-column text, Markdown, and Open as note use a physically containing Markdown editor with no reported source path', async () => {
+  const ctx=ownershipFixture();
+  const right=await ctx.render('');
+  assert.equal(await clickEdit(right,0,'**Right prose**'),'');
+  assert.equal(await clickEdit(right,3,'## Right Markdown\n\n==highlight=='),'');
+  await right.children[1].click();
+  assert.deepEqual(ctx.opened.map(f=>f.path), ['Study/Review - Column 2.md']);
+  assert.equal(ctx.opened[0].markdown,'## Right Markdown\n\n==highlight==');
+  assert.ok(ctx.raw().startsWith('Top\n~~~note-divider\n## Left\n\n**Original left**'));
+  assert.ok(ctx.raw().includes('note-divider-file: Study%2FReview%20-%20Column%202.md'));
+  assert.ok(ctx.raw().endsWith('~~~\nBottom'));
+  assert.deepEqual(ctx.writes,[ctx.file.path,ctx.file.path,ctx.file.path]);
+  assert.deepEqual(ctx.vaultReads,[]);
+});
+
+test('right Canvas buttons edit only the actual card when an unrelated renderer path is reported', async () => {
+  const ctx=ownershipFixture({canvas:true});
+  const right=await ctx.render(ctx.unrelated.path);
+  assert.equal(await clickEdit(right,0,'**Right from Canvas**'),'');
+  assert.equal(await clickEdit(right,3,'## Canvas Markdown\n\n==highlight=='),'');
+  await right.children[1].click();
+  assert.deepEqual(ctx.opened.map(f=>f.path), ['Study/Review - Column 2.md']);
+  assert.equal(ctx.opened[0].markdown,'## Canvas Markdown\n\n==highlight==');
+  assert.ok(ctx.a.text.includes('note-divider-file: Study%2FReview%20-%20Column%202.md'));
+  assert.ok(ctx.a.text.includes('**Original left**'));
+  assert.equal(ctx.b.text,ctx.block);
+  assert.deepEqual(ctx.writes,[]);
+  assert.equal(ctx.saved.length,3);
+});
+
+test('Open as note creates no orphan for a duplicate or unidentified original divider', async () => {
+  for (const ctx of [ownershipFixture({duplicate:true}),ownershipFixture({misplaced:true})]) {
+    const right=await ctx.render('');
+    await right.children[1].click();
+    assert.match(right.children[2].textContent,/changed or appears more than once|Open the original/);
+    assert.deepEqual(ctx.creates,[]);
+    assert.deepEqual(ctx.opened,[]);
+    assert.deepEqual(ctx.writes,[]);
+  }
+});
+
+test('a source-less Markdown embed never falls back to its containing note, even if it has identical text', async () => {
+  const ctx=ownershipFixture();
+  ctx.host.className='markdown-embed';
+  const right=await ctx.render('');
+  assert.match(await clickEdit(right,0,'Do not write'),/Open the original note/);
+  assert.deepEqual(ctx.writes,[]);
+  assert.deepEqual(ctx.creates,[]);
+});
+
+test('a Markdown embed with a verified explicit path resolves to the embedded file, not its containing pane', () => {
+  const ctx=ownershipFixture();
+  ctx.host.className='markdown-embed';
+  const vault={getAbstractFileByPath:path=>[ctx.file,ctx.unrelated].find(f=>f.path===path)};
+  assert.equal(NoteDivider.dividerSourcePath({vault,workspace:{getLeavesOfType:t=>ctx.getLeaves()[t] || []}},
+    ctx.host,ctx.unrelated.path), ctx.unrelated.path);
+});
+
+test('a real nested Markdown source editor inside a Canvas embed can establish ownership without a context path', async () => {
+  const ctx=ownershipFixture({canvas:true});
+  const embed=ctx.host.ownerDocument.createElement('div');
+  const editorEl=ctx.host.ownerDocument.createElement('div');
+  embed.className='markdown-embed';
+  ctx.a.nodeEl.appendChild(embed); embed.appendChild(editorEl); editorEl.appendChild(ctx.host);
+  let value=ctx.block;
+  const file=ctx.unrelated;
+  ctx.getLeaves().markdown.unshift({view:{file,containerEl:editorEl,getMode:()=> 'source',
+    editor:{getValue:()=>value,offsetToPos:i=>i,replaceRange(t,a,b){value=value.slice(0,a)+t+value.slice(b);}}
+  }});
+  const right=await ctx.render('');
+  assert.equal(await clickEdit(right,0,'Nested note content'),'');
+  assert.match(value,/Nested note content/);
+  assert.equal(ctx.a.text,ctx.block);
+  assert.equal(ctx.b.text,ctx.block);
+  assert.deepEqual(ctx.saved,[]);
+});

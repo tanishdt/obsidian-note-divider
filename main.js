@@ -5,6 +5,7 @@ const { Plugin, MarkdownRenderChild, MarkdownRenderer, Notice, Modal } = require
 const language = 'note-divider';
 const legacyLanguage = 'note-separator';
 const marker = '<!-- split -->';
+const linkedPreviewOwners = new WeakMap();
 const filePattern = /^<!-- note-divider-file: ([^\s]+) -->$/;
 function linkedColumn(part) {
   const lines = part.split('\n');
@@ -210,24 +211,63 @@ function keepRendered(el) {
   }
 }
 
+// Resolve ownership from this rendered block, never from the active pane/file.
+function containsRender(leaf, element) {
+  return [leaf.view?.containerEl, leaf.view?.contentEl, leaf.containerEl]
+    .some(el => el === element || el?.contains?.(element));
+}
+function dividerFile(app, input) {
+  if (typeof input !== 'string' || !input) return null;
+  const file = app.vault?.getAbstractFileByPath?.(input);
+  return ['md', 'canvas'].includes(file?.extension) ? file : null;
+}
+function ownedLeaves(app, type, element) {
+  return (app.workspace?.getLeavesOfType?.(type) ?? []).filter(leaf => containsRender(leaf, element));
+}
+function leafFile(app, leaf, type) {
+  const file = leaf.view?.file ?? dividerFile(app, leaf.getViewState?.()?.state?.file);
+  return file?.extension === type ? file : null;
+}
 function dividerSourcePath(app, host, path) {
-  const file = path && app.vault?.getAbstractFileByPath(path);
-  if (file?.extension === 'md' || file?.extension === 'canvas') return path;
+  const supplied = dividerFile(app, path);
   const card = host.closest?.('.canvas-node');
-  if (!card) return path;
-  const views = (app.workspace?.getLeavesOfType('canvas') ?? []).map(leaf => leaf.view)
-    .filter(view => view.file?.extension === 'canvas' && view.containerEl?.contains(card));
-  // Never fall back to an unrelated active Canvas.
-  return views.length === 1 ? views[0].file.path : path;
+  const embed = host.closest?.('.markdown-embed, .internal-embed');
+  const notes = ownedLeaves(app, 'markdown', host).filter(leaf => leafFile(app, leaf, 'md'));
+  // A Canvas or Markdown embed may host its own real Markdown editor or a rendered file preview.
+  // A view outside the embed cannot identify an unknown preview's file.
+  if (embed?.matches?.('.markdown-embed, .internal-embed')) {
+    const innerEditors = notes.filter(leaf => leaf.view.getMode?.() === 'source' && leaf.view.editor
+      && [leaf.view.containerEl, leaf.view.contentEl, leaf.containerEl]
+        .some(el => el && embed.contains?.(el)));
+    if (innerEditors.length) {
+      return innerEditors.length === 1 ? leafFile(app, innerEditors[0], 'md').path : '';
+    }
+    return supplied?.extension === 'md' ? supplied.path : '';
+  }
+
+  // Our own linked-column previews do not have Obsidian's embed CSS classes.
+  for (let parent = host.parentElement; parent; parent = parent.parentElement) {
+    const linked = dividerFile(app, linkedPreviewOwners.get(parent));
+    if (linked) return linked.path;
+  }
+  if (notes.length) return notes.length === 1 ? leafFile(app, notes[0], 'md')?.path ?? '' : '';
+  if (card) {
+    const canvases = ownedLeaves(app, 'canvas', card);
+    if (canvases.length) return canvases.length === 1 ? leafFile(app, canvases[0], 'canvas')?.path ?? '' : '';
+    // Do not turn a rendered text card into a vault-file write when its view is ambiguous/missing.
+    return supplied?.extension === 'canvas' ? supplied.path : '';
+  }
+  return supplied?.path ?? '';
 }
 
-async function savePatch(app, host, path, patch) {
-  const fromCard = host.closest('.canvas-node');
+async function savePatch(app, host, path, patch, dryRun = false) {
+  const fromCard = host.closest?.('.canvas-node');
   const file = path && app.vault.getAbstractFileByPath(path);
   const blocked = () => new Error('This divider changed or appears more than once here. Reopen the rendered block before editing again.');
-  if (fromCard && (!file || file.extension === 'canvas')) {
-    const leaves = app.workspace.getLeavesOfType('canvas').filter(({view}) =>
-      view.containerEl?.contains(host) && (!file || view.file?.path === path));
+  if (fromCard && !file) throw new Error('Open the original Canvas in Obsidian to edit this text.');
+  if (fromCard && file.extension === 'canvas') {
+    const leaves = ownedLeaves(app, 'canvas', fromCard).filter(leaf =>
+      leafFile(app, leaf, 'canvas')?.path === path);
     const canvas = leaves.length === 1 && leaves[0].view.canvas;
     if (!canvas?.nodes || typeof canvas.requestSave !== 'function') {
       throw new Error('Open the original Canvas in Obsidian to edit this text.');
@@ -238,7 +278,7 @@ async function savePatch(app, host, path, patch) {
     if (local.length === 1) nodes = local;
     else {
       // Node IDs are scoped to the Canvas view that contains this editor.
-      const domId = fromCard.getAttribute('data-node-id');
+      const domId = fromCard.getAttribute?.('data-node-id');
       if (!domId) throw new Error('Could not identify this Canvas card safely. No changes were saved.');
       nodes = nodes.filter((node) => node.id === domId);
     }
@@ -248,23 +288,30 @@ async function savePatch(app, host, path, patch) {
     const current = node.text;
     const result = patch(current);
     if (result.count !== 1) throw blocked();
-    if (result.next !== current) { node.setText(result.next); canvas.requestSave(); }
+    if (!dryRun && result.next !== current) { node.setText(result.next); canvas.requestSave(); }
     return result.source;
   }
   if (!file || file.extension !== 'md') throw new Error('Open the original note to edit this text.');
   // Edit the live editor when one is open; do not overwrite unsaved text via the vault.
-  const all = app.workspace.getLeavesOfType('markdown').map(({view}) => view)
-    .filter((view) => view.file?.path === path && view.getMode?.() === 'source' && view.editor);
-  const local = all.find((view) => view.containerEl?.contains(host));
-  if (local || all.length === 1) {
-    const editor = (local || all[0]).editor;
+  const all = app.workspace.getLeavesOfType('markdown')
+    .filter(leaf => leafFile(app, leaf, 'md')?.path === path && leaf.view.getMode?.() === 'source' && leaf.view.editor);
+  const local = all.filter(leaf => containsRender(leaf, host));
+  if (local.length === 1 || all.length === 1) {
+    const editor = (local[0] || all[0]).view.editor;
     const old = editor.getValue();
     const result = patch(old);
     if (result.count !== 1) throw blocked();
-    applyEditorChange(editor, old, result.next);
+    if (!dryRun) applyEditorChange(editor, old, result.next);
     return result.source;
   }
   if (all.length > 1) throw new Error('This note is open in multiple editors. Edit the divider in the pane you want to use.');
+  if (dryRun) {
+    const read = app.vault.read || app.vault.cachedRead;
+    if (!read) throw new Error('Open the original note in Obsidian before creating a column note.');
+    const result = patch(await read.call(app.vault, file));
+    if (result.count !== 1) throw blocked();
+    return result.source;
+  }
   let updated;
   await app.vault.process(file, (old) => {
     const result = patch(old);
@@ -746,7 +793,8 @@ class NoteDivider extends Plugin {
         const layer = layers[index];
         const target = linkedColumn(splitColumns(state.source)[index]);
         let markdown = target.markdown;
-        let path = ownerPath() || '';
+        let path = ownerPath() || ctx.sourcePath || '';
+        linkedPreviewOwners.delete(layer.host);
         let message;
         if (target.path) {
           const file = getColumnFile(this.app.vault, target.path);
@@ -761,6 +809,7 @@ class NoteDivider extends Plugin {
           if (file && !cycle && depth < 12) {
             markdown = await this.app.vault.cachedRead(file);
             path = file.path;
+            linkedPreviewOwners.set(layer.host, file.path);
           } else message = cycle || depth >= 12
             ? 'Recursive column-note preview stopped. Showing the saved inline fallback.'
             : 'Column note missing. Showing the saved inline fallback.';
@@ -783,8 +832,13 @@ class NoteDivider extends Plugin {
         if (!file) {
           if (target.path) throw new Error('Could not find ' + target.path + '. Move the note back or update the link in divider source.');
           const path = ownerPath();
+          if (!path) throw new Error('Open the original note or Canvas before creating a column note.');
+          // Preflight the exact original block before making a new file. Revalidate on save.
+          await savePatch(this.app, host, path, raw => replaceBlock(raw, state.source, actual => actual), true);
+          if (ownerPath() !== path) throw new Error('This divider moved. Reopen it before creating a column note.');
           file = await createColumnFile(this.app, path, index, target.markdown);
           try {
+            if (ownerPath() !== path) throw new Error('This divider moved before it could be linked.');
             state.source = await savePatch(this.app, host, path,
               (raw) => replaceColumnFile(raw, state.source, index, file.path));
           } catch (error) {
@@ -837,6 +891,7 @@ module.exports.splitColumns = splitColumns;
 module.exports.wrapColumns = wrapColumns;
 module.exports.replaceDivider = replaceDivider;
 module.exports.saveText = saveText;
+module.exports.dividerSourcePath = dividerSourcePath;
 
 module.exports.replaceWidth = replaceWidth;
 module.exports.replaceColumnFile = replaceColumnFile;

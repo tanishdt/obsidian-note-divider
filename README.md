@@ -4,6 +4,9 @@ Arrange Markdown in 2–6 columns and 1–6 rows, with resizable column dividers
 
 ## Latest release
 
+[1.3.2](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.3.2)
+resolves the note or Canvas card that owns a rendered divider when Obsidian omits its source path. Edit text, Edit Markdown, and Open as note use that same owner, including in the right-hand column. If the source cannot be uniquely identified, the plugin stops rather than editing an unrelated file.
+
 [1.3.1](https://github.com/tanishdt/obsidian-note-divider/releases/tag/1.3.1)
 
 When copying rendered text, the cell editor keeps supported formatting such as highlights, colours, font size, bold and italics. For charts or other fenced blocks, copy from source mode and paste the raw Markdown into **Edit Markdown**.
